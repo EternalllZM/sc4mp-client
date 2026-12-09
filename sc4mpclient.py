@@ -13,7 +13,6 @@ import random
 import re
 import shutil
 import socket
-import ssl
 import string
 import struct
 import subprocess
@@ -37,12 +36,6 @@ try:
 except ImportError:
 	sc4mp_has_pil = False
 
-try:
-	import certifi
-	sc4mp_has_certifi = True
-except ImportError:
-	sc4mp_has_certifi = False
-
 from core.config import Config
 from core.database import Database
 from core.dbpf import SC4Savegame, SC4Config
@@ -52,7 +45,7 @@ from core.util import *
 
 # Globals
 
-SC4MP_VERSION = "0.9.4"
+SC4MP_VERSION = "0.9.5"
 
 SC4MP_SERVERS = get_server_list()
 
@@ -661,15 +654,6 @@ def get_release_info(version="latest", timeout=10) -> dict:
 			return json.load(url)
 	except urllib.error.URLError as e:
 		raise ClientException(f"Unable to reach GitHub ({e.reason}).") from e
-
-
-def open_url(url, timeout=10):
-	"""Opens a web address, eg. GitHub's API. Trusts certifi's list of certificates as well as the PC's when certifi is installed, since Windows only has the root certificates something on the PC has needed before, and GitHub's can be missing (Python never makes Windows download them). The PC's list is kept too, eg. for antivirus programs that check HTTPS traffic with their own certificate."""
-
-	context = ssl.create_default_context()
-	if sc4mp_has_certifi:
-		context.load_verify_locations(cafile=certifi.where())
-	return urllib.request.urlopen(url, timeout=timeout, context=context)
 
 
 def update_config_constants(config):
@@ -4319,11 +4303,22 @@ class GameMonitor(th.Thread):
 
 		try:
 
-			new_cfg_hashcode = md5(get_sc4_cfg_path())
+			# Nothing to compare until SC4 writes its config
+			#  -> without `sync_simcity_4_cfg`, there's none until the player first switches regions
+			cfg_path = get_sc4_cfg_path()
+			if not cfg_path.exists():
+				return
+
+			new_cfg_hashcode = md5(cfg_path)
 
 			# The config changes when the player switches regions
 			if self.cfg_hashcode is not None and new_cfg_hashcode != self.cfg_hashcode:
-				sync_simcity_4_cfg()
+
+				# Only with "sync_simcity_4_cfg" on, as when joining and when the game closes
+				#  -> with it off, the singleplayer config would be replaced and never put back, since `save_simcity_4_cfg` does nothing then
+				if sc4mp_config["GENERAL"]["sync_simcity_4_cfg"]:
+					sync_simcity_4_cfg()
+
 				new_refresh_region_open = refresh_region_open()
 				if new_refresh_region_open and not self.refresh_region_open:
 					self.refresh()
@@ -5052,6 +5047,9 @@ class GameMonitor(th.Thread):
 			self.pushed_dates.pop(city_path, None)
 
 		# Update the savegames the game monitor knows about, so the downloaded savegame isn't pushed back to the server
+		#  -> its cached hash is dropped first, since the download often has the same size as the savegame it replaced, and
+		#     Windows updates file times only every 15 ms or so, so the cache could still give the replaced savegame's hash
+		self.city_hashcode_cache.pop(destination, None)
 		self.cities[destination] = self.get_city_hashcode(destination)
 
 		# And its date, which tells whether the player saved it next time it changes (see `get_saved_cities`)
@@ -5492,7 +5490,7 @@ class GameMonitor(th.Thread):
 		title = "Neighbor Deal"
 		lines = []
 		if added:
-			lines.append(f"Mayor {mayor_name} of {city_name} has agreed to {added_text}.")
+			lines.append(f"Mayor {mayor_name} of {city_name} has offered to {added_text}.")
 		if removed:
 			lines.append(f"Mayor {mayor_name} of {city_name} has called off your deal to {removed_text}.")
 		text = " ".join(lines)
@@ -6519,7 +6517,7 @@ class GameBridge(th.Thread):
 		- `coords`: the neighbour's tile
 		- `added`, `removed`: the types of the new and cancelled deals, from the open city's side
 		- `mayor`, `city`: the neighbour's mayor and city, whom the utilities advisor names
-		- `added_text`, `removed_text`: what the advisor says they agreed to, or called off
+		- `added_text`, `removed_text`: what the advisor says they offered, or called off
 		- `city_coords`, `city_size`, `neighbor_size`: the open city's tile, and both cities' sizes in tiles
 		- `text`: the line for chat
 		- `title`: the title of the notice that shows `text` if the advisor can't say it
